@@ -1,0 +1,18 @@
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+
+# Secrets: only the *.example files are committed.
+.env
+.env.*
+!.env.example
+!.env.local.example
+!.env.n8n.example
+
+# Local Convex backend data
+.convex/
+

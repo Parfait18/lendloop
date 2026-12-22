@@ -1,0 +1,96 @@
+{
+  "id": "lendloopErrorWf1",
+  "name": "LendLoop - Error handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "8e2f5f40-3c33-4e70-9c03-000000000001",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "8e2f5f40-3c33-4e70-9c03-000000000002",
+      "name": "Sign error report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Reports the failure to Convex (admin view) so no run fails silently.\n// Only technical fields are sent: no payload data, no personal data.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_N8N_TO_CONVEX_SECRET;\nif (!secret || secret.length < 32) throw new Error('LENDLOOP_N8N_TO_CONVEX_SECRET is missing or too short');\nconst data = $input.first().json;\nconst report = {\n  executionId: String((data.execution && data.execution.id) || `manual-${Date.now()}`),\n  workflowName: String((data.workflow && data.workflow.name) || 'unknown'),\n  nodeName: String((data.execution && data.execution.lastNodeExecuted) || 'unknown'),\n  message: String((data.execution && data.execution.error && data.execution.error.message) || 'Unknown error').slice(0, 500),\n};\nconsole.error(`[LendLoop] workflow failed: ${report.workflowName} / ${report.nodeName}: ${report.message}`);\nconst body = JSON.stringify(report);\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}./n8n/errors.${body}`).digest('hex');\nreturn [{ json: { body, timestamp, signature } }];"
+      }
+    },
+    {
+      "id": "8e2f5f40-3c33-4e70-9c03-000000000003",
+      "name": "Report error to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/errors",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Sign error report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign error report": {
+      "main": [
+        [
+          {
+            "node": "Report error to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

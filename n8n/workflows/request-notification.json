@@ -1,0 +1,178 @@
+{
+  "id": "lendloopNotify01",
+  "name": "LendLoop - Request notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "lendloopErrorWf1",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000001",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5d6f6a62-8b0c-4b6e-9d4d-lendloop0001",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop/loan-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000002",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Verifies the HMAC-SHA256 signature Convex puts on every request.\n// Signed message: `${timestamp}.lendloop/loan-events.${rawBody}` (bound to this endpoint); requests older than 5 minutes are rejected.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_CONVEX_TO_N8N_SECRET;\nif (!secret || secret.length < 32) throw new Error('LENDLOOP_CONVEX_TO_N8N_SECRET is missing or too short');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n\nlet valid = false;\nlet reason = 'ok';\nif (!timestamp || !signature) {\n  reason = 'missing_headers';\n} else if (!/^\\d{1,16}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp)) > 5 * 60 * 1000) {\n  reason = 'stale_or_bad_timestamp';\n} else {\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.lendloop/loan-events.${raw}`).digest('hex');\n  const a = Buffer.from(expected);\n  const b = Buffer.from(String(signature));\n  valid = a.length === b.length && crypto.timingSafeEqual(a, b);\n  if (!valid) reason = 'bad_signature';\n}\n\nlet payload = null;\nif (valid) {\n  try { payload = JSON.parse(raw); } catch (e) { valid = false; reason = 'invalid_json'; }\n}\nif (!valid) console.warn(`[LendLoop] rejected webhook call: ${reason}`);\nreturn [{ json: { valid, reason, payload } }];"
+      }
+    },
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000003",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b7c2a3c4-0000-4000-8000-000000000001",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000004",
+      "name": "Notify recipient (mock e-mail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Deduplicates on the idempotency key (Convex retries reuse it), then sends a mock e-mail.\n// Swap this node for an e-mail/Slack node with an n8n credential in production.\nconst p = $input.first().json.payload;\nfor (const field of ['idempotencyKey', 'event', 'toolName', 'startDate', 'endDate', 'recipient']) {\n  if (!p || !p[field]) throw new Error(`Payload is missing ${field}`);\n}\n\nconst seenStore = $getWorkflowStaticData('global');\nseenStore.seen = seenStore.seen || {};\nconst now = Date.now();\nfor (const [key, at] of Object.entries(seenStore.seen)) {\n  if (now - at > 7 * 24 * 3600 * 1000) delete seenStore.seen[key];\n}\nif (seenStore.seen[p.idempotencyKey]) {\n  return [{ json: { status: 'duplicate', idempotencyKey: p.idempotencyKey } }];\n}\n\nconst subjects = {\n  request_created: `New request for your ${p.toolName}`,\n  request_cancelled: `A request for your ${p.toolName} was cancelled`,\n  request_approved: `Your request for ${p.toolName} was approved`,\n  request_declined: `Your request for ${p.toolName} was declined`,\n  loan_returned: `${p.toolName} is marked as returned`,\n  request_expired: `Your request for ${p.toolName} expired without an answer`,\n};\nconst subject = (subjects[p.event] || 'LendLoop update').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ');\nconst body = `Hi ${p.recipient.firstName},\\n\\n${subject} (${p.startDate} to ${p.endDate}).\\n\\nThe LendLoop team`;\n\n// Data minimisation in logs: the address is masked.\nconst email = p.recipient.email || '';\nconst masked = email.replace(/^(.).*(@.*)$/, '$1***$2');\nconsole.log(`[LendLoop mock e-mail] to=${masked} subject=\"${subject}\"`);\n\nseenStore.seen[p.idempotencyKey] = now;\nreturn [{ json: { status: 'sent', channel: 'mock-email', idempotencyKey: p.idempotencyKey, subject, bodyLength: body.length } }];"
+      }
+    },
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000005",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        -120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, status: $json.status, idempotencyKey: $json.idempotencyKey }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "6c0f3d2e-1a11-4c5e-9a01-000000000006",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'invalid_signature' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Notify recipient (mock e-mail)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify recipient (mock e-mail)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}
