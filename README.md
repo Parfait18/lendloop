@@ -201,6 +201,12 @@ that uses an **n8n credential**: the credential is stored encrypted by n8n and i
 * **Signed integration in both directions.** HMAC-SHA256 over `timestamp.endpoint.rawBody`, so a signature is only
   valid for the route it was made for; constant-time comparison, 5-minute replay window, separate secrets per direction, 32+ character secrets enforced at run time.
   Signatures are computed on the raw body, not on re-serialized JSON.
+* **Secrets out of code and out of workflow exports.** The HMAC secrets reach n8n as container environment
+  variables (`.env.n8n`, git-ignored) and are read with `$env` in the Code nodes, because n8n credentials cannot be
+  read from a Code node to compute a signature. This needs `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`, which is acceptable
+  here because only the owner edits workflows; in production I would use n8n external secrets (or a dedicated signing
+  node) so environment access can stay blocked. Credentials for third-party services (SMTP, Slack) belong in n8n
+  credentials, stored encrypted with `N8N_ENCRYPTION_KEY`; none of the exported workflow JSON files contains a secret.
 * **Idempotency.** Notification retries reuse the same key (n8n deduplicates); reminder write-backs are keyed by
   `loanId:date` and error reports by execution ID, so retries never create duplicates.
 * **No dead requests.** A request can only be approved before its start date; after that a daily Convex cron
